@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/logo-dark-bg.svg">
+    <img src="assets/branding/logo-light-bg.svg" alt="FileEngine logo" width="160">
+  </picture>
+</p>
+
 # redaction_manager
 
 > ⚠️ **Scaffold only.** The design is captured and unscheduled; no capability is
