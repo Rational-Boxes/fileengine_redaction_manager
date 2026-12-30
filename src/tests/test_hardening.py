@@ -233,12 +233,25 @@ def test_fuzz_numeric_env_values(monkeypatch):
         assert isinstance(c.max_objects, int), ctx
         try:
             expect = int(raw) if raw else 50
+            bad = False
         except ValueError:
-            expect = 50
+            expect, bad = 50, True
         assert c.max_objects == expect, ctx
         c.content_bucket, c.meta_bucket, c.access_key_id, c.secret_access_key = "c", "m", "a", "s"
         c.totp_secret = SECRET
         assert (c.max_objects <= 0) is any("max_objects" in p for p in c.problems()), ctx
+        # Follow-up to decision 4: a non-numeric value is NOT silently replaced by
+        # the default -- readiness reports it, naming the key and value.
+        named = [p for p in c.problems() if p == f"RM_MAX_OBJECTS is not an integer: RM_MAX_OBJECTS={raw!r}"]
+        assert bool(named) is bad, ctx
+
+
+def _parses(raw):
+    try:
+        int(raw)
+        return True
+    except ValueError:
+        return False
 
 
 @pytest.mark.parametrize("key,attr,default,lo,hi", [
@@ -251,7 +264,8 @@ def test_fuzz_bounded_env_values_are_reported_out_of_range(monkeypatch, key, att
     r = rng("env_bounds_" + attr)
     for i in range(ITERATIONS):
         raw = r.choice([*[str(x) for x in NUMBERS], "", "0", "-0", "1", "-1", "65535", "65536",
-                        "12abc", "0x10", "٣", "9" * 5000, "+7", str(r.randint(-10**6, 10**6))])
+                        "12abc", "0x10", "٣", "9" * 5000, "+7", "abc", "7d", "1.5", "1e3", "seven",
+                        str(r.randint(-10**6, 10**6))])
         monkeypatch.setenv(key, raw)
         ctx = where(i, "env_bounds_" + attr, raw)
         c = Config()
@@ -267,6 +281,10 @@ def test_fuzz_bounded_env_values_are_reported_out_of_range(monkeypatch, key, att
         out_of_range = v < lo or (hi is not None and v > hi)
         named = [p for p in c.problems() if f"{key}={v!r}" in p]
         assert bool(named) is out_of_range, ctx
+        # A non-numeric value is reported too (never a silent default).
+        unparsed = [p for p in c.problems() if p == f"{key} is not an integer: {key}={raw!r}"]
+        assert bool(unparsed) is (raw != "" and expect == default and not _parses(raw)), ctx
+        assert not (unparsed and not c.problems()), ctx
 
 
 def test_readyz_never_500s_on_hostile_configuration():

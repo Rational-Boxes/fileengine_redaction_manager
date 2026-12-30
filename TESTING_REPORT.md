@@ -111,9 +111,8 @@ Tests: `test_safety_posture.py::test_a_hold_of_zero_or_fewer_days_is_refused_nam
 survived**. Counts after: 59 passed, 0 xfailed; test_hardening at
 FUZZ_ITERATIONS=1000, seeds 1 and 99: 27 passed each.
 
-Not changed: an UNPARSEABLE number (`RM_HOLD_DAYS=abc`) still falls back to
-the default rather than being refused; that is a parse, not a range, question
-and the existing fuzz pins the fallback.
+An UNPARSEABLE number (`RM_HOLD_DAYS=abc`) was left falling back silently here;
+the follow-up below resolves it.
 
 ### Deploy notes
 
@@ -125,3 +124,29 @@ and the existing fuzz pins the fallback.
 ### Integration run (dev infra up, 2026-12-30)
 
 This repo has no live, DB, Redis or LDAP-backed suites; nothing further to run.
+
+## Follow-up (2026-12-30): a non-numeric value is a problem, not a silent default
+
+Approved after decision 4. `src/redaction_manager/config.py`: `Config.unparseable`
+records every numeric key (`NUMERIC_KEYS`: `RM_PORT`, `RM_MAX_OBJECTS`,
+`RM_HOLD_DAYS`) whose value `int()` refuses, and `problems()` reports each as
+`<KEY> is not an integer: <KEY>='<value>'`. Same readiness pattern as the range
+checks: `/readyz` answers 503 with the problem and `main()` logs it at WARNING. The
+field still holds the default, but the service is not ready, so it is never
+silently run on it. Unset or empty still means the default.
+
+Tests: `test_safety_posture.py::test_a_non_numeric_value_is_reported_not_silently_defaulted`
+(all three keys, `/readyz` 503 naming key and value); the two env fuzz targets that
+pinned the old fallback (`test_fuzz_numeric_env_values`,
+`test_fuzz_bounded_env_values_are_reported_out_of_range`) now assert that a
+non-numeric value is reported exactly, and draw more of them (`abc`, `7d`, `1.5`,
+`1e3`, `seven`, `0x10`, `12abc`). Mutants R25 (parse errors not reported) and R26
+(only one key checked).
+
+Results: 60 passed; test_hardening at FUZZ_ITERATIONS=1000, seeds 1 and 99: 27
+passed each; mutation harness **26/26 killed**.
+
+### Deploy note
+
+- A non-numeric `RM_PORT`, `RM_MAX_OBJECTS` or `RM_HOLD_DAYS` (e.g. `7d`) now makes
+  `/readyz` answer 503 naming the key and value; it used to run on the default.

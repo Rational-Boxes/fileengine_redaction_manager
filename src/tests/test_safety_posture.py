@@ -168,3 +168,18 @@ def test_a_port_outside_1_to_65535_is_refused_naming_the_key():
 
 def test_the_max_objects_message_names_the_key_and_value():
     assert "max_objects must be positive: RM_MAX_OBJECTS=0" in _cfg(max_objects=0).problems()
+
+
+def test_a_non_numeric_value_is_reported_not_silently_defaulted(monkeypatch):
+    # Follow-up to decision 4 (2026-12-30): RM_HOLD_DAYS=abc used to run on the
+    # 7-day default with nothing said. Now readiness fails naming key and value.
+    for key in ("RM_HOLD_DAYS", "RM_PORT", "RM_MAX_OBJECTS"):
+        monkeypatch.setenv(key, "abc")
+        c = _cfg()
+        assert f"{key} is not an integer: {key}='abc'" in c.problems()
+        r = TestClient(build_app(c)).get("/readyz")
+        assert r.status_code == 503
+        assert f"{key} is not an integer: {key}='abc'" in r.json()["problems"]
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("RM_HOLD_DAYS", "14")
+    assert TestClient(build_app(_cfg())).get("/readyz").status_code == 200

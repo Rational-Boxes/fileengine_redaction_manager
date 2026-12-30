@@ -23,6 +23,26 @@ def _int(key: str, default: int) -> int:
         return default
 
 
+# The numeric keys. A value that does not parse is still replaced by the default
+# for the field itself, but it is recorded here and reported by problems(), so
+# readiness fails naming the key and value instead of silently running on a
+# default the operator did not choose.
+NUMERIC_KEYS = ("RM_PORT", "RM_MAX_OBJECTS", "RM_HOLD_DAYS")
+
+
+def _unparseable(keys=NUMERIC_KEYS) -> dict:
+    out = {}
+    for key in keys:
+        raw = _env(key)
+        if not raw:
+            continue
+        try:
+            int(raw)
+        except ValueError:
+            out[key] = raw
+    return out
+
+
 @dataclass
 class Config:
     # Two supported deployment shapes, and the choice must be explicit.
@@ -120,6 +140,9 @@ class Config:
     # something with a window to notice it in.
     hold_days: int = field(default_factory=lambda: _int("RM_HOLD_DAYS", 7))
 
+    # Numeric keys whose value is not an integer: {key: raw value}.
+    unparseable: dict = field(default_factory=_unparseable)
+
     def problems(self) -> list[str]:
         """Why this is not safe to operate. Reported rather than raised, so an
         operator sees every gap at once instead of one per attempt."""
@@ -145,6 +168,8 @@ class Config:
             out.append(f"hold_days must be positive: RM_HOLD_DAYS={self.hold_days!r}")
         if not 1 <= self.port <= 65535:
             out.append(f"port out of range 1..65535: RM_PORT={self.port!r}")
+        for key, raw in self.unparseable.items():
+            out.append(f"{key} is not an integer: {key}={raw!r}")
 
         from .secondfactor import SecondFactor
         out.extend(SecondFactor.from_config(self.second_factor, self.totp_secret).problems())
