@@ -76,3 +76,26 @@ There are no live suites and nothing was skipped.
 
 - `problems()` does not report `hold_days <= 0`.
 - `verify()` with a non-str code raises AttributeError instead of returning malformed.
+
+## Resolved (fix/hardening-findings, 2026-12-30)
+
+| bug | fix |
+|---|---|
+| non-ASCII digits crash TOTP verification | `src/redaction_manager/twofa.py` `Verifier.verify`: the code must be ASCII digits (`isascii() and isdigit()`), so Arabic-Indic, superscript and fullwidth digits return `(False, "malformed code")` instead of raising TypeError from `hmac.compare_digest` |
+| (gap) non-str code raises AttributeError | same function: a non-str code (int, bytes, list) returns `(False, "malformed code")`; None was and is malformed |
+
+The strict xfail is now a normal test (plus a mixed `12345٦` case), with a new
+`test_a_non_str_code_is_malformed_not_a_crash`; the TOTP fuzz target now draws
+non-ASCII digits and non-str codes. Mutants R08 and R10 re-anchored; new R21,
+R22: **22 killed, 0 survived**.
+
+Counts after: 54 passed, 0 xfailed (`PYTHONPATH=src python3 -m pytest src/tests -q`);
+test_hardening at FUZZ_ITERATIONS=1000, seeds 1 and 99: 25 passed.
+
+Still open (not pinned): `problems()` does not report `hold_days <= 0`. Adding
+it would make a currently-accepted config fail readiness, so it is left for a
+decision rather than changed here.
+
+### Integration run (dev infra up, 2026-12-30)
+
+This repo has no live, DB, Redis or LDAP-backed suites; nothing further to run.
