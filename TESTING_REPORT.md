@@ -1,0 +1,78 @@
+# Testing report: test/hardening-mutation-fuzz (2026-12-30)
+
+Scope: a review of the test suite for short-circuits, a curated mutation harness,
+seeded fuzz tests. No product source was changed.
+
+## How to run
+
+    PYTHONPATH=src python3 -m pytest src/tests -q
+    python3 src/tests/mutation/run_mutations.py          # all mutants (--list, ids, --against a,b)
+    FUZZ_ITERATIONS=2000 FUZZ_SEED=7 PYTHONPATH=src python3 -m pytest src/tests/test_hardening.py -q
+
+The fuzz defaults are 200 iterations and seed 20261230, and failures name
+`FUZZ_SEED`, the target and the iteration. Mutant runs use 60 iterations. The
+harness refuses to run on a dirty target and always restores the original bytes.
+
+## Counts
+
+| | passed | xfailed (strict) |
+|---|---|---|
+| baseline | 29 | 0 |
+| after | 46 | 3 |
+
+There are no live suites and nothing was skipped.
+
+## Short-circuits found and fixed
+
+| file | problem | fix |
+|---|---|---|
+| src/tests/test_twofa.py (all TOTP tests) | every expected code came from `code_for`, the function under test. The tests were self-consistent, so a wrong truncation offset, a missing sign-bit mask or the wrong counter byte order would still have passed (mutants R05 to R07 survived) | added the RFC 6238 Appendix B SHA-1 vectors as an independent oracle (`test_codes_match_the_rfc_6238_vectors`) |
+| (none) | `SecondFactor.verify` had no tests at all | covered: only enabled methods verify, a declared but unimplemented method never verifies, and TOTP enabled without a verifier refuses |
+
+## Mutation testing
+
+20 mutants on twofa.py, secondfactor.py and config.py.
+**Original suite: 11 killed, 9 survived. Hardened suite: 20 killed, 0 survived.**
+
+| id | file | mutation | original suite | hardened suite | killed by |
+|---|---|---|---|---|---|
+| R01 | `twofa.py` | replay guard removed (a spent counter is accepted again) | killed | killed | `test_twofa.py::test_a_code_cannot_be_replayed_within_its_window` |
+| R02 | `twofa.py` | skew widened to two steps | killed | killed | `test_twofa.py::test_skew_is_one_step_either_way_and_no_more` |
+| R03 | `twofa.py` | skew narrowed to zero | killed | killed | `test_twofa.py::test_skew_is_one_step_either_way_and_no_more` |
+| R04 | `twofa.py` | secret floor lowered to 10 bytes (80-bit secrets accepted) | killed | killed | `test_twofa.py::test_a_secret_below_the_floor_is_refused` |
+| R05 | `twofa.py` | dynamic-truncation offset taken from the first byte | survived | killed | `test_hardening.py::test_codes_match_the_rfc_6238_vectors` |
+| R06 | `twofa.py` | sign bit not masked off | survived | killed | `test_hardening.py::test_codes_match_the_rfc_6238_vectors` |
+| R07 | `twofa.py` | counter packed little-endian | survived | killed | `test_hardening.py::test_codes_match_the_rfc_6238_vectors` |
+| R08 | `twofa.py` | code length not checked (5- or 7-digit codes compared) | killed | killed | `test_twofa.py::test_malformed_codes_are_refused_without_comparing` |
+| R09 | `twofa.py` | accepted counter not recorded (replay possible) | killed | killed | `test_twofa.py::test_a_code_cannot_be_replayed_within_its_window` |
+| R10 | `twofa.py` | spaces in a typed code not removed | survived | killed | `test_hardening.py::test_fuzz_only_the_exact_current_window_codes_are_accepted` |
+| R11 | `secondfactor.py` | webauthn treated as implemented | killed | killed | `test_safety_posture.py::test_a_factor_this_build_cannot_verify_fails_closed` |
+| R12 | `secondfactor.py` | verify ignores whether the method is enabled | survived | killed | `test_hardening.py::test_second_factor_verifies_only_enabled_methods` |
+| R13 | `secondfactor.py` | unknown method falls through as success | survived | killed | `test_hardening.py::test_a_declared_but_unimplemented_method_never_verifies` |
+| R14 | `secondfactor.py` | method names not case-folded from config | survived | killed | `test_hardening.py::test_second_factor_verifies_only_enabled_methods` |
+| R15 | `config.py` | peer check: empty allowlist admits even off-loopback | survived | killed | `test_hardening.py::test_fuzz_peer_allowed_matches_ipaddress_and_never_trusts_garbage` |
+| R16 | `config.py` | unparseable peer admitted | killed | killed | `test_safety_posture.py::test_peer_matching` |
+| R17 | `config.py` | '0.0.0.0' treated as loopback | killed | killed | `test_safety_posture.py::test_off_loopback_without_an_allowlist_is_refused` |
+| R18 | `config.py` | malformed allowlist not reported | killed | killed | `test_safety_posture.py::test_a_malformed_allowlist_is_refused_rather_than_ignored` |
+| R19 | `config.py` | max_objects bound off-by-one (0 accepted) | survived | killed | `test_hardening.py::test_fuzz_numeric_env_values` |
+| R20 | `config.py` | second-factor problems not included in readiness | killed | killed | `test_safety_posture.py::test_a_password_alone_is_never_enough` |
+
+## Fuzz targets (src/tests/test_hardening.py, helpers src/tests/_fuzzlib.py)
+
+| target | property |
+|---|---|
+| TOTP verify | a code is accepted exactly when, after stripping spaces, it is one of the window plus or minus one step; anything that is not 6 ASCII digits (NUL, newline, signs, 1e5000, 0x, 100k) is 'malformed code' and a wrong 6-digit code is 'incorrect code' |
+| secret configuration | configured if and only if the secret is valid base32 of at least 16 bytes |
+| peer allow-list | agrees with `ipaddress` for v4/v6/CIDR; garbage peers and garbage lists are never trusted |
+| SecondFactor.from_config | usable only for exactly {totp} with a valid secret (case and padding tolerated; homoglyph, NUL, '*', unknown methods are not); an unusable config without TOTP never verifies |
+| RM_MAX_OBJECTS | any value (out-of-range numbers, 5000-digit, Arabic-Indic digit, 0x, text) parses to the int or falls back to 50 without raising; problems() reports max_objects exactly when it is <= 0 |
+| /readyz | never returns 500 under hostile configuration |
+
+## Product bugs (pinned, not fixed)
+
+- **Non-ASCII digits crash TOTP verification** (low; the result is a 500-type error, not a bypass). `'١٢٣٤٥٦'`, `'²²²²²²'` and `'１２３４５６'` pass `str.isdigit()`, and `hmac.compare_digest` then raises TypeError instead of the function returning `(False, "malformed code")`. Pinned: `test_hardening.py::test_non_ascii_digits_are_refused_as_malformed` (strict xfail, `raises=TypeError`, 3 params).
+
+## Gaps and recommendations (not pinned)
+
+- `problems()` does not report `hold_days <= 0`.
+- `verify()` with a non-str code raises AttributeError instead of returning malformed.
