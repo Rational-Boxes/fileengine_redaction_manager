@@ -91,8 +91,12 @@ class Verifier:
         failed is a verifier that helps someone guess."""
         if not self.configured():
             return False, "no TOTP secret configured"
-        submitted = (submitted or "").strip().replace(" ", "")
-        if not submitted.isdigit() or len(submitted) != DIGITS:
+        if not isinstance(submitted, str):
+            return False, "malformed code"
+        submitted = submitted.strip().replace(" ", "")
+        # ASCII only: str.isdigit() also admits Arabic-Indic, superscript and
+        # fullwidth digits, which hmac.compare_digest refuses with a TypeError.
+        if not (submitted.isascii() and submitted.isdigit()) or len(submitted) != DIGITS:
             return False, "malformed code"
 
         now = counter_now(at)

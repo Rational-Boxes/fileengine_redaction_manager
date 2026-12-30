@@ -93,28 +93,31 @@ def test_fuzz_only_the_exact_current_window_codes_are_accepted():
             sub = "".join(r.choice("0123456789") for _ in range(r.choice([0, 5, 6, 6, 6, 7, 12])))
         else:
             sub = r.choice([*STRINGS, "000000\x00", "12345\n", "-12345", "+12345", "1e5000",
-                            "0x1234", "123 456 7", rand_text(r, 8)])
+                            "0x1234", "123 456 7", rand_text(r, 8), "١٢٣٤٥٦", "²²²²²²",
+                            "１２３４５６", None, 123456, b"123456"])
         v = Verifier(SECRET)
         ok, why = v.verify(sub, at=now)
-        norm = (sub or "").strip().replace(" ", "")
+        norm = sub.strip().replace(" ", "") if isinstance(sub, str) else None
         ctx = where(i, "totp_codes", (sub, now))
         if norm in valid:
             assert ok and why == "ok", ctx
         else:
             assert not ok, ctx
-            if not (norm.isascii() and norm.isdigit() and len(norm) == DIGITS):
+            if norm is None or not (norm.isascii() and norm.isdigit() and len(norm) == DIGITS):
                 assert why == "malformed code", ctx
             else:
                 assert why == "incorrect code", ctx
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason=(
-    "PRODUCT BUG: Verifier.verify accepts any str.isdigit() code of six chars, "
-    "which includes non-ASCII digits ('١٢٣٤٥٦', '²²²²²²', fullwidth '１２３４５６'); "
-    "hmac.compare_digest then raises TypeError on non-ASCII str, so a malformed "
-    "code crashes the verifier instead of returning (False, 'malformed code')."))
-@pytest.mark.parametrize("code", ["١٢٣٤٥٦", "²²²²²²", "１２３４５６"])
+# Formerly a pinned bug: non-ASCII digits passed str.isdigit() and then made
+# hmac.compare_digest raise TypeError.
+@pytest.mark.parametrize("code", ["١٢٣٤٥٦", "²²²²²²", "１２３４５６", "12345٦"])
 def test_non_ascii_digits_are_refused_as_malformed(code):
+    assert Verifier(SECRET).verify(code, at=1_700_000_000.0) == (False, "malformed code")
+
+
+@pytest.mark.parametrize("code", [123456, b"123456", ["123456"], 12.5])
+def test_a_non_str_code_is_malformed_not_a_crash(code):
     assert Verifier(SECRET).verify(code, at=1_700_000_000.0) == (False, "malformed code")
 
 
