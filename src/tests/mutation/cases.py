@@ -87,4 +87,12 @@ CASES = [
          find="        if not isinstance(submitted, str):\n            return False, \"malformed code\"\n",
          replace="",
          tests=[H + "::test_a_non_str_code_is_malformed_not_a_crash"]),
+    dict(id="R23", file=C, desc="hold_days <= 0 accepted again (no cooling period)",
+         find="        if self.hold_days <= 0:", replace="        if self.hold_days < 0:",
+         tests=[SP + "::test_a_hold_of_zero_or_fewer_days_is_refused_naming_the_key",
+                H + "::test_fuzz_bounded_env_values_are_reported_out_of_range"]),
+    dict(id="R24", file=C, desc="out-of-range port not reported",
+         find="        if not 1 <= self.port <= 65535:", replace="        if self.port < 0:",
+         tests=[SP + "::test_a_port_outside_1_to_65535_is_refused_naming_the_key",
+                H + "::test_fuzz_bounded_env_values_are_reported_out_of_range"]),
 ]

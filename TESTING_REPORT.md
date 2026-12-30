@@ -92,9 +92,35 @@ R22: **22 killed, 0 survived**.
 Counts after: 54 passed, 0 xfailed (`PYTHONPATH=src python3 -m pytest src/tests -q`);
 test_hardening at FUZZ_ITERATIONS=1000, seeds 1 and 99: 25 passed.
 
-Still open (not pinned): `problems()` does not report `hold_days <= 0`. Adding
-it would make a currently-accepted config fail readiness, so it is left for a
-decision rather than changed here.
+`problems()` not reporting `hold_days <= 0` was left for a decision; it is
+resolved below (decision 4).
+
+## Resolved by decision (2026-12-30)
+
+| item | decision | fix |
+|---|---|---|
+| `problems()` does not report `hold_days <= 0` | 4: out-of-range config values are rejected and logged, naming key and value | `src/redaction_manager/config.py` `Config.problems`: `hold_days <= 0` reports `hold_days must be positive: RM_HOLD_DAYS=<v>`; an `RM_PORT` outside 1..65535 reports `port out of range 1..65535: RM_PORT=<v>`; the `max_objects` message now names `RM_MAX_OBJECTS=<v>`. This repo's pattern is readiness, not a startup refusal: `/readyz` answers 503 with the problems, and `main()` logs each one at WARNING on start |
+
+Tests: `test_safety_posture.py::test_a_hold_of_zero_or_fewer_days_is_refused_naming_the_key`,
+`::test_a_port_outside_1_to_65535_is_refused_naming_the_key`,
+`::test_the_max_objects_message_names_the_key_and_value`; fuzz
+`test_hardening.py::test_fuzz_bounded_env_values_are_reported_out_of_range`
+(RM_HOLD_DAYS and RM_PORT, out-of-range and unparseable values), and the
+`/readyz` fuzz now draws bad hold_days and ports. Mutants R23 (hold_days
+`<= 0` weakened to `< 0`) and R24 (port check weakened): **24 killed, 0
+survived**. Counts after: 59 passed, 0 xfailed; test_hardening at
+FUZZ_ITERATIONS=1000, seeds 1 and 99: 27 passed each.
+
+Not changed: an UNPARSEABLE number (`RM_HOLD_DAYS=abc`) still falls back to
+the default rather than being refused; that is a parse, not a range, question
+and the existing fuzz pins the fallback.
+
+### Deploy notes
+
+- `RM_HOLD_DAYS` of 0 or less, `RM_PORT` outside 1..65535 (and, as before,
+  `RM_MAX_OBJECTS <= 0`) now make `/readyz` answer 503. Check the operator's
+  environment for `RM_HOLD_DAYS=0` (an "execute immediately" shortcut) before
+  the next operation.
 
 ### Integration run (dev infra up, 2026-12-30)
 

@@ -241,6 +241,34 @@ def test_fuzz_numeric_env_values(monkeypatch):
         assert (c.max_objects <= 0) is any("max_objects" in p for p in c.problems()), ctx
 
 
+@pytest.mark.parametrize("key,attr,default,lo,hi", [
+    ("RM_HOLD_DAYS", "hold_days", 7, 1, None),
+    ("RM_PORT", "port", 8105, 1, 65535),
+])
+def test_fuzz_bounded_env_values_are_reported_out_of_range(monkeypatch, key, attr, default, lo, hi):
+    # Decision 4: an out-of-range value is refused (readiness), named by key
+    # and value, and never clamped; an unparseable one falls back to the default.
+    r = rng("env_bounds_" + attr)
+    for i in range(ITERATIONS):
+        raw = r.choice([*[str(x) for x in NUMBERS], "", "0", "-0", "1", "-1", "65535", "65536",
+                        "12abc", "0x10", "٣", "9" * 5000, "+7", str(r.randint(-10**6, 10**6))])
+        monkeypatch.setenv(key, raw)
+        ctx = where(i, "env_bounds_" + attr, raw)
+        c = Config()
+        c.content_bucket, c.meta_bucket, c.access_key_id, c.secret_access_key = "c", "m", "a", "s"
+        c.totp_secret = SECRET
+        v = getattr(c, attr)
+        assert isinstance(v, int), ctx
+        try:
+            expect = int(raw) if raw else default
+        except ValueError:
+            expect = default
+        assert v == expect, ctx
+        out_of_range = v < lo or (hi is not None and v > hi)
+        named = [p for p in c.problems() if f"{key}={v!r}" in p]
+        assert bool(named) is out_of_range, ctx
+
+
 def test_readyz_never_500s_on_hostile_configuration():
     from fastapi.testclient import TestClient
     from redaction_manager.app import build_app
@@ -250,7 +278,9 @@ def test_readyz_never_500s_on_hostile_configuration():
                  allowed_ips=r.choice(["", "x", "10.0.0.0/8", "\x00," * 100]),
                  second_factor=r.choice(["totp", "", "webauthn", "x" * 10_000]),
                  totp_secret=r.choice([SECRET, "", "!!"]),
-                 max_objects=r.choice([0, -1, 50, 2**63]))
+                 max_objects=r.choice([0, -1, 50, 2**63]),
+                 hold_days=r.choice([0, -1, 7, -2**63]),
+                 port=r.choice([0, 8105, 65536, -1]))
         resp = TestClient(build_app(c)).get("/readyz")
         ctx = where(i, "readyz", vars(c))
         assert resp.status_code in (200, 503), ctx
