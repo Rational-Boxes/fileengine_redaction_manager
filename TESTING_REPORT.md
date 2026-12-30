@@ -76,3 +76,77 @@ There are no live suites and nothing was skipped.
 
 - `problems()` does not report `hold_days <= 0`.
 - `verify()` with a non-str code raises AttributeError instead of returning malformed.
+
+## Resolved (fix/hardening-findings, 2026-12-30)
+
+| bug | fix |
+|---|---|
+| non-ASCII digits crash TOTP verification | `src/redaction_manager/twofa.py` `Verifier.verify`: the code must be ASCII digits (`isascii() and isdigit()`), so Arabic-Indic, superscript and fullwidth digits return `(False, "malformed code")` instead of raising TypeError from `hmac.compare_digest` |
+| (gap) non-str code raises AttributeError | same function: a non-str code (int, bytes, list) returns `(False, "malformed code")`; None was and is malformed |
+
+The strict xfail is now a normal test (plus a mixed `12345٦` case), with a new
+`test_a_non_str_code_is_malformed_not_a_crash`; the TOTP fuzz target now draws
+non-ASCII digits and non-str codes. Mutants R08 and R10 re-anchored; new R21,
+R22: **22 killed, 0 survived**.
+
+Counts after: 54 passed, 0 xfailed (`PYTHONPATH=src python3 -m pytest src/tests -q`);
+test_hardening at FUZZ_ITERATIONS=1000, seeds 1 and 99: 25 passed.
+
+`problems()` not reporting `hold_days <= 0` was left for a decision; it is
+resolved below (decision 4).
+
+## Resolved by decision (2026-12-30)
+
+| item | decision | fix |
+|---|---|---|
+| `problems()` does not report `hold_days <= 0` | 4: out-of-range config values are rejected and logged, naming key and value | `src/redaction_manager/config.py` `Config.problems`: `hold_days <= 0` reports `hold_days must be positive: RM_HOLD_DAYS=<v>`; an `RM_PORT` outside 1..65535 reports `port out of range 1..65535: RM_PORT=<v>`; the `max_objects` message now names `RM_MAX_OBJECTS=<v>`. This repo's pattern is readiness, not a startup refusal: `/readyz` answers 503 with the problems, and `main()` logs each one at WARNING on start |
+
+Tests: `test_safety_posture.py::test_a_hold_of_zero_or_fewer_days_is_refused_naming_the_key`,
+`::test_a_port_outside_1_to_65535_is_refused_naming_the_key`,
+`::test_the_max_objects_message_names_the_key_and_value`; fuzz
+`test_hardening.py::test_fuzz_bounded_env_values_are_reported_out_of_range`
+(RM_HOLD_DAYS and RM_PORT, out-of-range and unparseable values), and the
+`/readyz` fuzz now draws bad hold_days and ports. Mutants R23 (hold_days
+`<= 0` weakened to `< 0`) and R24 (port check weakened): **24 killed, 0
+survived**. Counts after: 59 passed, 0 xfailed; test_hardening at
+FUZZ_ITERATIONS=1000, seeds 1 and 99: 27 passed each.
+
+An UNPARSEABLE number (`RM_HOLD_DAYS=abc`) was left falling back silently here;
+the follow-up below resolves it.
+
+### Deploy notes
+
+- `RM_HOLD_DAYS` of 0 or less, `RM_PORT` outside 1..65535 (and, as before,
+  `RM_MAX_OBJECTS <= 0`) now make `/readyz` answer 503. Check the operator's
+  environment for `RM_HOLD_DAYS=0` (an "execute immediately" shortcut) before
+  the next operation.
+
+### Integration run (dev infra up, 2026-12-30)
+
+This repo has no live, DB, Redis or LDAP-backed suites; nothing further to run.
+
+## Follow-up (2026-12-30): a non-numeric value is a problem, not a silent default
+
+Approved after decision 4. `src/redaction_manager/config.py`: `Config.unparseable`
+records every numeric key (`NUMERIC_KEYS`: `RM_PORT`, `RM_MAX_OBJECTS`,
+`RM_HOLD_DAYS`) whose value `int()` refuses, and `problems()` reports each as
+`<KEY> is not an integer: <KEY>='<value>'`. Same readiness pattern as the range
+checks: `/readyz` answers 503 with the problem and `main()` logs it at WARNING. The
+field still holds the default, but the service is not ready, so it is never
+silently run on it. Unset or empty still means the default.
+
+Tests: `test_safety_posture.py::test_a_non_numeric_value_is_reported_not_silently_defaulted`
+(all three keys, `/readyz` 503 naming key and value); the two env fuzz targets that
+pinned the old fallback (`test_fuzz_numeric_env_values`,
+`test_fuzz_bounded_env_values_are_reported_out_of_range`) now assert that a
+non-numeric value is reported exactly, and draw more of them (`abc`, `7d`, `1.5`,
+`1e3`, `seven`, `0x10`, `12abc`). Mutants R25 (parse errors not reported) and R26
+(only one key checked).
+
+Results: 60 passed; test_hardening at FUZZ_ITERATIONS=1000, seeds 1 and 99: 27
+passed each; mutation harness **26/26 killed**.
+
+### Deploy note
+
+- A non-numeric `RM_PORT`, `RM_MAX_OBJECTS` or `RM_HOLD_DAYS` (e.g. `7d`) now makes
+  `/readyz` answer 503 naming the key and value; it used to run on the default.

@@ -93,28 +93,31 @@ def test_fuzz_only_the_exact_current_window_codes_are_accepted():
             sub = "".join(r.choice("0123456789") for _ in range(r.choice([0, 5, 6, 6, 6, 7, 12])))
         else:
             sub = r.choice([*STRINGS, "000000\x00", "12345\n", "-12345", "+12345", "1e5000",
-                            "0x1234", "123 456 7", rand_text(r, 8)])
+                            "0x1234", "123 456 7", rand_text(r, 8), "١٢٣٤٥٦", "²²²²²²",
+                            "１２３４５６", None, 123456, b"123456"])
         v = Verifier(SECRET)
         ok, why = v.verify(sub, at=now)
-        norm = (sub or "").strip().replace(" ", "")
+        norm = sub.strip().replace(" ", "") if isinstance(sub, str) else None
         ctx = where(i, "totp_codes", (sub, now))
         if norm in valid:
             assert ok and why == "ok", ctx
         else:
             assert not ok, ctx
-            if not (norm.isascii() and norm.isdigit() and len(norm) == DIGITS):
+            if norm is None or not (norm.isascii() and norm.isdigit() and len(norm) == DIGITS):
                 assert why == "malformed code", ctx
             else:
                 assert why == "incorrect code", ctx
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason=(
-    "PRODUCT BUG: Verifier.verify accepts any str.isdigit() code of six chars, "
-    "which includes non-ASCII digits ('١٢٣٤٥٦', '²²²²²²', fullwidth '１２３４５６'); "
-    "hmac.compare_digest then raises TypeError on non-ASCII str, so a malformed "
-    "code crashes the verifier instead of returning (False, 'malformed code')."))
-@pytest.mark.parametrize("code", ["١٢٣٤٥٦", "²²²²²²", "１２３４５６"])
+# Formerly a pinned bug: non-ASCII digits passed str.isdigit() and then made
+# hmac.compare_digest raise TypeError.
+@pytest.mark.parametrize("code", ["١٢٣٤٥٦", "²²²²²²", "１２３４５６", "12345٦"])
 def test_non_ascii_digits_are_refused_as_malformed(code):
+    assert Verifier(SECRET).verify(code, at=1_700_000_000.0) == (False, "malformed code")
+
+
+@pytest.mark.parametrize("code", [123456, b"123456", ["123456"], 12.5])
+def test_a_non_str_code_is_malformed_not_a_crash(code):
     assert Verifier(SECRET).verify(code, at=1_700_000_000.0) == (False, "malformed code")
 
 
@@ -230,12 +233,58 @@ def test_fuzz_numeric_env_values(monkeypatch):
         assert isinstance(c.max_objects, int), ctx
         try:
             expect = int(raw) if raw else 50
+            bad = False
         except ValueError:
-            expect = 50
+            expect, bad = 50, True
         assert c.max_objects == expect, ctx
         c.content_bucket, c.meta_bucket, c.access_key_id, c.secret_access_key = "c", "m", "a", "s"
         c.totp_secret = SECRET
         assert (c.max_objects <= 0) is any("max_objects" in p for p in c.problems()), ctx
+        # Follow-up to decision 4: a non-numeric value is NOT silently replaced by
+        # the default -- readiness reports it, naming the key and value.
+        named = [p for p in c.problems() if p == f"RM_MAX_OBJECTS is not an integer: RM_MAX_OBJECTS={raw!r}"]
+        assert bool(named) is bad, ctx
+
+
+def _parses(raw):
+    try:
+        int(raw)
+        return True
+    except ValueError:
+        return False
+
+
+@pytest.mark.parametrize("key,attr,default,lo,hi", [
+    ("RM_HOLD_DAYS", "hold_days", 7, 1, None),
+    ("RM_PORT", "port", 8105, 1, 65535),
+])
+def test_fuzz_bounded_env_values_are_reported_out_of_range(monkeypatch, key, attr, default, lo, hi):
+    # Decision 4: an out-of-range value is refused (readiness), named by key
+    # and value, and never clamped; an unparseable one falls back to the default.
+    r = rng("env_bounds_" + attr)
+    for i in range(ITERATIONS):
+        raw = r.choice([*[str(x) for x in NUMBERS], "", "0", "-0", "1", "-1", "65535", "65536",
+                        "12abc", "0x10", "٣", "9" * 5000, "+7", "abc", "7d", "1.5", "1e3", "seven",
+                        str(r.randint(-10**6, 10**6))])
+        monkeypatch.setenv(key, raw)
+        ctx = where(i, "env_bounds_" + attr, raw)
+        c = Config()
+        c.content_bucket, c.meta_bucket, c.access_key_id, c.secret_access_key = "c", "m", "a", "s"
+        c.totp_secret = SECRET
+        v = getattr(c, attr)
+        assert isinstance(v, int), ctx
+        try:
+            expect = int(raw) if raw else default
+        except ValueError:
+            expect = default
+        assert v == expect, ctx
+        out_of_range = v < lo or (hi is not None and v > hi)
+        named = [p for p in c.problems() if f"{key}={v!r}" in p]
+        assert bool(named) is out_of_range, ctx
+        # A non-numeric value is reported too (never a silent default).
+        unparsed = [p for p in c.problems() if p == f"{key} is not an integer: {key}={raw!r}"]
+        assert bool(unparsed) is (raw != "" and expect == default and not _parses(raw)), ctx
+        assert not (unparsed and not c.problems()), ctx
 
 
 def test_readyz_never_500s_on_hostile_configuration():
@@ -247,7 +296,9 @@ def test_readyz_never_500s_on_hostile_configuration():
                  allowed_ips=r.choice(["", "x", "10.0.0.0/8", "\x00," * 100]),
                  second_factor=r.choice(["totp", "", "webauthn", "x" * 10_000]),
                  totp_secret=r.choice([SECRET, "", "!!"]),
-                 max_objects=r.choice([0, -1, 50, 2**63]))
+                 max_objects=r.choice([0, -1, 50, 2**63]),
+                 hold_days=r.choice([0, -1, 7, -2**63]),
+                 port=r.choice([0, 8105, 65536, -1]))
         resp = TestClient(build_app(c)).get("/readyz")
         ctx = where(i, "readyz", vars(c))
         assert resp.status_code in (200, 503), ctx

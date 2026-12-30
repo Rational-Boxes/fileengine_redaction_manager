@@ -142,3 +142,44 @@ def test_hardware_key_alongside_totp_still_fails_until_implemented():
     r = TestClient(build_app(_cfg(second_factor="totp,webauthn"))).get("/readyz")
     assert r.status_code == 503
     assert any("webauthn" in p for p in r.json()["problems"])
+
+
+def test_a_hold_of_zero_or_fewer_days_is_refused_naming_the_key():
+    # Decision 4 (2026-12-30): an out-of-range config value is rejected, and
+    # the message names the key and the value. Zero days is no cooling period.
+    for bad in (0, -1, -365):
+        c = _cfg(hold_days=bad)
+        probs = [p for p in c.problems() if "RM_HOLD_DAYS" in p]
+        assert probs == [f"hold_days must be positive: RM_HOLD_DAYS={bad!r}"], bad
+        r = TestClient(build_app(c)).get("/readyz")
+        assert r.status_code == 503
+        assert any("RM_HOLD_DAYS" in p for p in r.json()["problems"])
+    assert not [p for p in _cfg(hold_days=1).problems() if "hold_days" in p]
+    assert TestClient(build_app(_cfg(hold_days=1))).get("/readyz").status_code == 200
+
+
+def test_a_port_outside_1_to_65535_is_refused_naming_the_key():
+    for bad in (0, -1, 65536, 10**6):
+        probs = [p for p in _cfg(port=bad).problems() if "RM_PORT" in p]
+        assert probs == [f"port out of range 1..65535: RM_PORT={bad!r}"], bad
+    for ok in (1, 8105, 65535):
+        assert not [p for p in _cfg(port=ok).problems() if "RM_PORT" in p], ok
+
+
+def test_the_max_objects_message_names_the_key_and_value():
+    assert "max_objects must be positive: RM_MAX_OBJECTS=0" in _cfg(max_objects=0).problems()
+
+
+def test_a_non_numeric_value_is_reported_not_silently_defaulted(monkeypatch):
+    # Follow-up to decision 4 (2026-12-30): RM_HOLD_DAYS=abc used to run on the
+    # 7-day default with nothing said. Now readiness fails naming key and value.
+    for key in ("RM_HOLD_DAYS", "RM_PORT", "RM_MAX_OBJECTS"):
+        monkeypatch.setenv(key, "abc")
+        c = _cfg()
+        assert f"{key} is not an integer: {key}='abc'" in c.problems()
+        r = TestClient(build_app(c)).get("/readyz")
+        assert r.status_code == 503
+        assert f"{key} is not an integer: {key}='abc'" in r.json()["problems"]
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("RM_HOLD_DAYS", "14")
+    assert TestClient(build_app(_cfg())).get("/readyz").status_code == 200
